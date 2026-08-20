@@ -1,8 +1,21 @@
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const qrcode = require('qrcode-terminal');
 const pino = require('pino');
+const http = require('http');
 const { interpretarMensaje } = require('./ia');
-const { obtenerCategorias, agregarMovimiento } = require('./sheets');
+const { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias } = require('./sheets');
+
+// Servidor HTTP mínimo: Render (plan gratis) solo permite "Web Services", que
+// deben responder a peticiones HTTP. Este servidor no hace nada más que
+// confirmar que el bot está vivo — útil también para el servicio externo
+// que lo va a "despertar" cada pocos minutos y evitar que se duerma.
+const PUERTO = process.env.PORT || 3000;
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('Bot de finanzas activo ✅');
+}).listen(PUERTO, () => {
+  console.log(`🌐 Servidor HTTP escuchando en el puerto ${PUERTO}`);
+});
 
 // Lista blanca de chats permitidos (agrega los números que quieras autorizar)
 const CHATS_PERMITIDOS = [
@@ -39,9 +52,6 @@ async function procesarMensaje(sock, remitente, texto) {
   const fecha = new Date().toISOString().split('T')[0];
 
   if (resultado.tipo === 'ingreso') {
-    // Registra el ingreso general
-    await agregarMovimiento(fecha, 'ingreso', 'General', resultado.monto, resultado.descripcion);
-
     // Suma lo que ya tenías acumulado en todas las categorías (antes de este ingreso)
     const totalPrevio = filasCategorias.reduce((suma, fila) => suma + (parseFloat(fila.get('Presupuesto')) || 0), 0);
 
@@ -56,20 +66,24 @@ async function procesarMensaje(sock, remitente, texto) {
       const nuevoPresupuesto = totalAcumulado * porcentaje / 100;
       respuesta += `• ${fila.get('Categoria')}: ${porcentaje}% = $${nuevoPresupuesto.toFixed(2)}\n`;
 
-      // Actualiza el presupuesto de esa categoría en la hoja con el valor recalculado
+      // Solo modifica los valores en memoria; el guardado real se hace una sola vez, más abajo
       fila.set('Presupuesto', nuevoPresupuesto);
       const gastado = parseFloat(fila.get('Gastado')) || 0;
       fila.set('Restante', nuevoPresupuesto - gastado);
-      await fila.save();
     }
 
     respuesta += `\n📊 Total acumulado entre todas las categorías: $${totalAcumulado.toFixed(2)}`;
 
+    // Registra el movimiento y guarda todas las categorías modificadas en UNA sola llamada cada uno,
+    // y ambas cosas ocurren en paralelo en vez de una después de la otra
+    await Promise.all([
+      agregarMovimiento(fecha, 'ingreso', 'General', resultado.monto, resultado.descripcion),
+      guardarCambiosCategorias(),
+    ]);
+
     await notificarATodos(sock, respuesta);
 
   } else if (resultado.tipo === 'gasto') {
-    await agregarMovimiento(fecha, 'gasto', resultado.categoria, resultado.monto, resultado.descripcion);
-
     // Busca la fila de esa categoría y actualiza Gastado y Restante
     const filaCategoria = filasCategorias.find(f => f.get('Categoria') === resultado.categoria);
 
@@ -85,7 +99,12 @@ async function procesarMensaje(sock, remitente, texto) {
 
     filaCategoria.set('Gastado', nuevoGastado);
     filaCategoria.set('Restante', restante);
-    await filaCategoria.save();
+
+    // Registra el movimiento y guarda la categoría modificada en paralelo
+    await Promise.all([
+      agregarMovimiento(fecha, 'gasto', resultado.categoria, resultado.monto, resultado.descripcion),
+      guardarCambiosCategorias(),
+    ]);
 
     const emoji = restante < 0 ? '⚠️' : '✅';
     const comentario = resultado.comentario ? `\n${resultado.comentario}` : '';
