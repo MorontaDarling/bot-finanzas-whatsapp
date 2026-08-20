@@ -3,8 +3,10 @@ const qrcode = require('qrcode-terminal');
 const qrcodeImagen = require('qrcode');
 const pino = require('pino');
 const http = require('http');
-const { interpretarMensaje } = require('./ia');
+const { interpretarMensaje, responderLibre, preguntarBiblioteca } = require('./ia');
 const { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias } = require('./sheets');
+const { subirLibroDrive, agregarLibro, asegurarLibrosEnGemini } = require('./biblioteca');
+const { downloadMediaMessage } = require('@whiskeysockets/baileys');
 
 // Guarda el QR más reciente para poder mostrarlo como imagen en el navegador
 let ultimoQR = null;
@@ -55,7 +57,8 @@ async function procesarMensaje(sock, remitente, texto) {
   const resultado = await interpretarMensaje(texto, nombresCategorias);
 
   if (resultado.tipo === 'chat') {
-    await sock.sendMessage(remitente, { text: resultado.respuesta });
+    const respuestaLibre = await responderLibre(texto);
+    await sock.sendMessage(remitente, { text: respuestaLibre });
     return;
   }
 
@@ -163,6 +166,7 @@ async function iniciarBot() {
 
     const texto = mensaje.message.conversation || mensaje.message.extendedTextMessage?.text || '';
     const remitente = mensaje.key.remoteJid;
+    const documento = mensaje.message.documentMessage;
 
     // Solo procesa mensajes de chats autorizados.
     if (!CHATS_PERMITIDOS.includes(remitente)) {
@@ -170,9 +174,39 @@ async function iniciarBot() {
       return;
     }
 
+    // Si llega un PDF, lo agrega a la biblioteca en vez de procesarlo como texto
+    if (documento && documento.mimetype === 'application/pdf') {
+      console.log('📄 PDF recibido:', documento.fileName);
+      try {
+        const buffer = await downloadMediaMessage(mensaje, 'buffer', {});
+        const nombreLibro = documento.fileName?.replace('.pdf', '') || `Libro ${Date.now()}`;
+        const driveFileId = await subirLibroDrive(buffer, documento.fileName || `${nombreLibro}.pdf`);
+        await agregarLibro(nombreLibro, mensaje.message.documentMessage?.caption || 'Sin tema especificado', driveFileId);
+        await sock.sendMessage(remitente, { text: `📚 "${nombreLibro}" agregado a tu biblioteca. Ya puedes preguntarme sobre este tema con "medicina: tu pregunta".` });
+      } catch (error) {
+        console.error('Error guardando el PDF:', error);
+        await sock.sendMessage(remitente, { text: 'No pude guardar ese PDF, intenta de nuevo.' });
+      }
+      return;
+    }
+
     if (!texto) return;
 
     console.log('📩 Mensaje recibido:', texto);
+
+    // Comando especial para consultar solo la biblioteca de PDFs
+    if (texto.toLowerCase().startsWith('medicina:')) {
+      const pregunta = texto.slice(texto.indexOf(':') + 1).trim();
+      try {
+        const archivos = await asegurarLibrosEnGemini();
+        const respuesta = await preguntarBiblioteca(pregunta, archivos);
+        await sock.sendMessage(remitente, { text: respuesta });
+      } catch (error) {
+        console.error('Error consultando biblioteca:', error);
+        await sock.sendMessage(remitente, { text: 'Tuve un problema consultando tus libros, intenta de nuevo.' });
+      }
+      return;
+    }
 
     try {
       await procesarMensaje(sock, remitente, texto);
