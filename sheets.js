@@ -1,6 +1,16 @@
 const { GoogleSpreadsheet } = require('google-spreadsheet');
 const { JWT } = require('google-auth-library');
-const credenciales = require('./credenciales.json');
+require('dotenv').config();
+
+// 🔍 Diagnóstico temporal — esto NO imprime la clave, solo si existe y su tamaño
+console.log('🔍 GOOGLE_CREDENTIALS_JSON detectada:', !!process.env.GOOGLE_CREDENTIALS_JSON);
+console.log('🔍 Longitud de la variable:', process.env.GOOGLE_CREDENTIALS_JSON ? process.env.GOOGLE_CREDENTIALS_JSON.length : 0);
+
+// En el servidor (Render) las credenciales vienen de una variable de entorno.
+// En tu computadora, si esa variable no existe, cae al archivo local credenciales.json.
+const credenciales = process.env.GOOGLE_CREDENTIALS_JSON
+  ? JSON.parse(process.env.GOOGLE_CREDENTIALS_JSON)
+  : require('./credenciales.json');
 
 const ID_HOJA = '1KW8FigR_PE7AfRRR4mMpBore_QoRUNFq_nAfDxuyXNM';
 
