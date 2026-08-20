@@ -1,0 +1,148 @@
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const qrcode = require('qrcode-terminal');
+const pino = require('pino');
+const { interpretarMensaje } = require('./ia');
+const { obtenerCategorias, agregarMovimiento } = require('./sheets');
+
+// Lista blanca de chats permitidos (agrega los números que quieras autorizar)
+const CHATS_PERMITIDOS = [
+  '107662230483155@lid',
+  '260558586695900@lid',
+];
+
+// Envía un mensaje a todos los chats permitidos
+async function notificarATodos(sock, texto) {
+  for (const chat of CHATS_PERMITIDOS) {
+    await sock.sendMessage(chat, { text: texto });
+  }
+}
+
+async function procesarMensaje(sock, remitente, texto) {
+  // Trae las categorías actuales de la hoja (nombre y porcentaje)
+  const filasCategorias = await obtenerCategorias();
+  const nombresCategorias = filasCategorias.map(f => f.get('Categoria'));
+
+  const resultado = await interpretarMensaje(texto, nombresCategorias);
+
+  if (resultado.tipo === 'chat') {
+    await sock.sendMessage(remitente, { text: resultado.respuesta });
+    return;
+  }
+
+  if (resultado.tipo === 'desconocido') {
+    await sock.sendMessage(remitente, {
+      text: 'No entendí ese mensaje. Puedes decirme algo como "recibí 5000 de salario" o "gasté 200 en camisetas".'
+    });
+    return;
+  }
+
+  const fecha = new Date().toISOString().split('T')[0];
+
+  if (resultado.tipo === 'ingreso') {
+    // Registra el ingreso general
+    await agregarMovimiento(fecha, 'ingreso', 'General', resultado.monto, resultado.descripcion);
+
+    // Suma lo que ya tenías acumulado en todas las categorías (antes de este ingreso)
+    const totalPrevio = filasCategorias.reduce((suma, fila) => suma + (parseFloat(fila.get('Presupuesto')) || 0), 0);
+
+    // El nuevo total acumulado es lo que ya tenías más el ingreso recién recibido
+    const totalAcumulado = totalPrevio + resultado.monto;
+
+    // Recalcula el presupuesto de cada categoría sobre el TOTAL acumulado (no solo sobre el ingreso nuevo)
+    let respuesta = `💰 Ingreso registrado: $${resultado.monto}\n${resultado.comentario ? resultado.comentario + '\n' : ''}\nReparto sobre el total acumulado ($${totalAcumulado.toFixed(2)}):\n`;
+
+    for (const fila of filasCategorias) {
+      const porcentaje = parseFloat(fila.get('Porcentaje'));
+      const nuevoPresupuesto = totalAcumulado * porcentaje / 100;
+      respuesta += `• ${fila.get('Categoria')}: ${porcentaje}% = $${nuevoPresupuesto.toFixed(2)}\n`;
+
+      // Actualiza el presupuesto de esa categoría en la hoja con el valor recalculado
+      fila.set('Presupuesto', nuevoPresupuesto);
+      const gastado = parseFloat(fila.get('Gastado')) || 0;
+      fila.set('Restante', nuevoPresupuesto - gastado);
+      await fila.save();
+    }
+
+    respuesta += `\n📊 Total acumulado entre todas las categorías: $${totalAcumulado.toFixed(2)}`;
+
+    await notificarATodos(sock, respuesta);
+
+  } else if (resultado.tipo === 'gasto') {
+    await agregarMovimiento(fecha, 'gasto', resultado.categoria, resultado.monto, resultado.descripcion);
+
+    // Busca la fila de esa categoría y actualiza Gastado y Restante
+    const filaCategoria = filasCategorias.find(f => f.get('Categoria') === resultado.categoria);
+
+    if (!filaCategoria) {
+      await sock.sendMessage(remitente, { text: `Registré el gasto pero no encontré la categoría "${resultado.categoria}" en la hoja.` });
+      return;
+    }
+
+    const presupuesto = parseFloat(filaCategoria.get('Presupuesto')) || 0;
+    const gastadoActual = parseFloat(filaCategoria.get('Gastado')) || 0;
+    const nuevoGastado = gastadoActual + resultado.monto;
+    const restante = presupuesto - nuevoGastado;
+
+    filaCategoria.set('Gastado', nuevoGastado);
+    filaCategoria.set('Restante', restante);
+    await filaCategoria.save();
+
+    const emoji = restante < 0 ? '⚠️' : '✅';
+    const comentario = resultado.comentario ? `\n${resultado.comentario}` : '';
+    await notificarATodos(sock, `${emoji} Gasto registrado: $${resultado.monto} en ${resultado.categoria}\nTe quedan $${restante.toFixed(2)} de $${presupuesto.toFixed(2)} en esta categoría.${comentario}`);
+  }
+}
+
+async function iniciarBot() {
+  const { state, saveCreds } = await useMultiFileAuthState('sesion_whatsapp');
+
+  const sock = makeWASocket({
+    auth: state,
+    logger: pino({ level: 'silent' })
+  });
+
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect, qr } = update;
+
+    if (qr) {
+      qrcode.generate(qr, { small: true });
+    }
+
+    if (connection === 'close') {
+      const debeReconectar = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+      console.log('Conexión cerrada. ¿Reconectar?', debeReconectar);
+      if (debeReconectar) iniciarBot();
+    } else if (connection === 'open') {
+      console.log('✅ Bot conectado a WhatsApp');
+    }
+  });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('messages.upsert', async (m) => {
+    const mensaje = m.messages[0];
+    if (!mensaje.message || mensaje.key.fromMe) return;
+
+    const texto = mensaje.message.conversation || mensaje.message.extendedTextMessage?.text || '';
+    const remitente = mensaje.key.remoteJid;
+
+    // Solo procesa mensajes de chats autorizados.
+    if (!CHATS_PERMITIDOS.includes(remitente)) {
+      console.log('⛔ Mensaje ignorado, chat no autorizado:', remitente);
+      return;
+    }
+
+    if (!texto) return;
+
+    console.log('📩 Mensaje recibido:', texto);
+
+    try {
+      await procesarMensaje(sock, remitente, texto);
+    } catch (error) {
+      console.error('Error procesando mensaje:', error);
+      await sock.sendMessage(remitente, { text: 'Tuve un problema procesando tu mensaje, intenta de nuevo.' });
+    }
+  });
+}
+
+iniciarBot();

@@ -1,0 +1,50 @@
+const { GoogleSpreadsheet } = require('google-spreadsheet');
+const { JWT } = require('google-auth-library');
+const credenciales = require('./credenciales.json');
+
+const ID_HOJA = '1KW8FigR_PE7AfRRR4mMpBore_QoRUNFq_nAfDxuyXNM';
+
+const auth = new JWT({
+  email: credenciales.client_email,
+  key: credenciales.private_key,
+  scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+});
+
+const doc = new GoogleSpreadsheet(ID_HOJA, auth);
+
+// Cache simple: solo vuelve a cargar la info del documento cada cierto tiempo,
+// en vez de hacerlo en cada mensaje (eso ahorra una llamada completa a la API por mensaje)
+let cargado = false;
+let ultimaCarga = 0;
+const TIEMPO_CACHE_MS = 60 * 1000; // 1 minuto
+
+async function asegurarCargado() {
+  const ahora = Date.now();
+  if (!cargado || (ahora - ultimaCarga) > TIEMPO_CACHE_MS) {
+    await doc.loadInfo();
+    cargado = true;
+    ultimaCarga = ahora;
+  }
+}
+
+async function obtenerCategorias() {
+  await asegurarCargado();
+  const hoja = doc.sheetsByTitle['Categorias'];
+  const filas = await hoja.getRows();
+  return filas;
+}
+
+// Guarda TODOS los cambios pendientes de la hoja de Categorias en una sola
+// llamada a la API, en vez de una llamada por cada fila modificada (fila.save())
+async function guardarCambiosCategorias() {
+  const hoja = doc.sheetsByTitle['Categorias'];
+  await hoja.saveUpdatedCells();
+}
+
+async function agregarMovimiento(fecha, tipo, categoria, monto, descripcion) {
+  await asegurarCargado();
+  const hoja = doc.sheetsByTitle['Movimientos'];
+  await hoja.addRow({ Fecha: fecha, Tipo: tipo, Categoria: categoria, Monto: monto, Descripcion: descripcion });
+}
+
+module.exports = { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias, doc };
