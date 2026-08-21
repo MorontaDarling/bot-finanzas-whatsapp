@@ -166,7 +166,8 @@ async function iniciarBot() {
 
     const texto = mensaje.message.conversation || mensaje.message.extendedTextMessage?.text || '';
     const remitente = mensaje.key.remoteJid;
-    const documento = mensaje.message.documentMessage;
+    const documento = mensaje.message.documentMessage
+      || mensaje.message.documentWithCaptionMessage?.message?.documentMessage;
 
     // Solo procesa mensajes de chats autorizados.
     if (!CHATS_PERMITIDOS.includes(remitente)) {
@@ -190,7 +191,10 @@ async function iniciarBot() {
       return;
     }
 
-    if (!texto) return;
+    if (!texto) {
+      console.log('⚠️ Mensaje sin texto ni PDF reconocido. Tipos presentes:', Object.keys(mensaje.message || {}));
+      return;
+    }
 
     console.log('📩 Mensaje recibido:', texto);
 
