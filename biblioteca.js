@@ -4,22 +4,23 @@ const { GoogleGenAI } = require('@google/genai');
 const { Readable } = require('stream');
 const { doc } = require('./sheets');
 
-// Tu carpeta personal/estudiante
+// Librerías nativas para manejar archivos en el disco duro y no asfixiar la RAM
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
 const CARPETA_DRIVE_ID = '1JlhFFKL-Xoa7Ji1Sv7f4Hl4md6SzIz6l';
 
-// 1. Autenticación con OAuth 2.0
 const authDrive = new google.auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,
   process.env.GOOGLE_CLIENT_SECRET,
   "https://developers.google.com/oauthplayground" 
 );
 
-// 2. Cargamos el Refresh Token
 authDrive.setCredentials({
   refresh_token: process.env.GOOGLE_REFRESH_TOKEN
 });
 
-// 3. Inicializamos Drive y Gemini
 const drive = google.drive({ version: 'v3', auth: authDrive });
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
@@ -35,17 +36,28 @@ async function subirLibroDrive(streamOBuffer, nombreArchivo) {
   return respuesta.data.id;
 }
 
-async function descargarLibroDrive(driveFileId) {
+// 🟢 SOLUCIÓN DE MEMORIA 1: Descargamos el PDF directamente al disco duro de Render
+async function descargarLibroDrive(driveFileId, nombreArchivoTemp) {
+  const rutaTemp = path.join(os.tmpdir(), nombreArchivoTemp);
+  const dest = fs.createWriteStream(rutaTemp);
+
   const respuesta = await drive.files.get(
     { fileId: driveFileId, alt: 'media' },
-    { responseType: 'arraybuffer' }
+    { responseType: 'stream' } // Magia pura: evitamos que se almacene en RAM
   );
-  return Buffer.from(respuesta.data);
+
+  return new Promise((resolve, reject) => {
+    respuesta.data
+      .pipe(dest)
+      .on('finish', () => resolve(rutaTemp))
+      .on('error', e => reject(e));
+  });
 }
 
-async function subirLibroGemini(buffer, nombreArchivo) {
+// 🟢 SOLUCIÓN DE MEMORIA 2: Le pasamos a Gemini la ruta del archivo local
+async function subirLibroGemini(rutaLocal, nombreArchivo) {
   const archivoSubido = await ai.files.upload({
-    file: new Blob([buffer], { type: 'application/pdf' }),
+    file: rutaLocal,
     config: { displayName: nombreArchivo },
   });
 
@@ -85,9 +97,19 @@ async function asegurarLibrosEnGemini() {
     const yaExpiro = !fechaSubida || (Date.now() - new Date(fechaSubida).getTime()) > TIEMPO_VIDA_GEMINI_MS;
 
     if (yaExpiro) {
-      console.log(`📚 Re-subiendo "${fila.get('Nombre')}" a Gemini (expiró o es nuevo)...`);
-      const buffer = await descargarLibroDrive(fila.get('DriveFileId'));
-      const archivoGemini = await subirLibroGemini(buffer, fila.get('Nombre'));
+      console.log(`📚 Re-subiendo "${fila.get('Nombre')}" a Gemini...`);
+      
+      // Creamos un nombre válido para el sistema operativo
+      const nombreLimpio = (fila.get('Nombre') || 'libro').replace(/[^a-zA-Z0-9.-]/g, '_') + '.pdf';
+      
+      // 1. Descargamos de Drive al disco
+      const rutaTemp = await descargarLibroDrive(fila.get('DriveFileId'), nombreLimpio);
+      
+      // 2. Subimos a Gemini desde el disco
+      const archivoGemini = await subirLibroGemini(rutaTemp, fila.get('Nombre'));
+
+      // 3. 🟢 CLAVE: Borramos el archivo del disco para liberar espacio
+      if (fs.existsSync(rutaTemp)) fs.unlinkSync(rutaTemp);
 
       fila.set('GeminiFileId', archivoGemini.uri);
       fila.set('GeminiFileFecha', new Date().toISOString());
