@@ -31,7 +31,7 @@ Mensaje: "${texto}"`;
   for (let intento = 1; intento <= intentos; intento++) {
     try {
       const respuesta = await ai.models.generateContent({
-        model: 'gemini-3.6-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: prompt,
       });
 
@@ -71,7 +71,7 @@ Mensaje del usuario: "${texto}"`;
   for (let intento = 1; intento <= intentos; intento++) {
     try {
       const respuesta = await ai.models.generateContent({
-        model: 'gemini-3.6-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: prompt,
         config: {
           tools: [{ googleSearch: {} }],
@@ -112,7 +112,7 @@ Pregunta: "${pregunta}"`;
 
   try {
     const respuesta = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
+      model: 'gemini-3.5-flash-lite',
       contents: [...partesArchivo, { text: instruccion }],
     });
 
