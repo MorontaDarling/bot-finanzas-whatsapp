@@ -6,7 +6,7 @@ const http = require('http');
 const { interpretarMensaje, responderLibre, preguntarBiblioteca } = require('./ia');
 const { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias } = require('./sheets');
 const { subirLibroDrive, agregarLibro, asegurarLibrosEnGemini } = require('./biblioteca');
-const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
 // Guarda el QR más reciente para poder mostrarlo como imagen en el navegador
 let ultimoQR = null;
@@ -179,10 +179,12 @@ async function iniciarBot() {
     if (documento && documento.mimetype === 'application/pdf') {
       console.log('📄 PDF recibido:', documento.fileName);
       try {
-        const buffer = await downloadMediaMessage(mensaje, 'buffer', {});
+        // Transmite el archivo directo desde WhatsApp hacia Drive por partes,
+        // sin cargar el PDF completo en memoria (importante para libros grandes)
+        const streamDescarga = await downloadContentFromMessage(documento, 'document');
         const nombreLibro = documento.fileName?.replace('.pdf', '') || `Libro ${Date.now()}`;
-        const driveFileId = await subirLibroDrive(buffer, documento.fileName || `${nombreLibro}.pdf`);
-        await agregarLibro(nombreLibro, mensaje.message.documentMessage?.caption || 'Sin tema especificado', driveFileId);
+        const driveFileId = await subirLibroDrive(streamDescarga, documento.fileName || `${nombreLibro}.pdf`);
+        await agregarLibro(nombreLibro, 'Sin tema especificado', driveFileId);
         await sock.sendMessage(remitente, { text: `📚 "${nombreLibro}" agregado a tu biblioteca. Ya puedes preguntarme sobre este tema con "medicina: tu pregunta".` });
       } catch (error) {
         console.error('Error guardando el PDF:', error);

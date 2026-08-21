@@ -24,10 +24,12 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const TIEMPO_VIDA_GEMINI_MS = 47 * 60 * 60 * 1000;
 
 // Sube el PDF a Google Drive de forma permanente (dentro de la carpeta compartida)
-async function subirLibroDrive(buffer, nombreArchivo) {
+// Recibe un STREAM (no un buffer completo) para no cargar archivos grandes en memoria
+async function subirLibroDrive(streamOBuffer, nombreArchivo) {
+  const cuerpo = Buffer.isBuffer(streamOBuffer) ? Readable.from(streamOBuffer) : streamOBuffer;
   const respuesta = await drive.files.create({
     requestBody: { name: nombreArchivo, parents: [CARPETA_DRIVE_ID] },
-    media: { mimeType: 'application/pdf', body: Readable.from(buffer) },
+    media: { mimeType: 'application/pdf', body: cuerpo },
     fields: 'id',
   });
   return respuesta.data.id;
