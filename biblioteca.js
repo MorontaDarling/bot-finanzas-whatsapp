@@ -7,14 +7,14 @@ const { doc } = require('./sheets');
 // Tu carpeta personal/estudiante
 const CARPETA_DRIVE_ID = '1JlhFFKL-Xoa7Ji1Sv7f4Hl4md6SzIz6l';
 
-// 1. Autenticación con OAuth 2.0 en lugar de Cuenta de Servicio
+// 1. Autenticación con OAuth 2.0
 const authDrive = new google.auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,
   process.env.GOOGLE_CLIENT_SECRET,
   "https://developers.google.com/oauthplayground" 
 );
 
-// 2. Cargamos el Refresh Token para tener acceso permanente
+// 2. Cargamos el Refresh Token
 authDrive.setCredentials({
   refresh_token: process.env.GOOGLE_REFRESH_TOKEN
 });
@@ -25,7 +25,6 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 const TIEMPO_VIDA_GEMINI_MS = 47 * 60 * 60 * 1000;
 
-// Sube el PDF a Google Drive (usando el espacio de tu cuenta de estudiante)
 async function subirLibroDrive(streamOBuffer, nombreArchivo) {
   const cuerpo = Buffer.isBuffer(streamOBuffer) ? Readable.from(streamOBuffer) : streamOBuffer;
   const respuesta = await drive.files.create({
@@ -36,7 +35,6 @@ async function subirLibroDrive(streamOBuffer, nombreArchivo) {
   return respuesta.data.id;
 }
 
-// Descarga el PDF desde Drive
 async function descargarLibroDrive(driveFileId) {
   const respuesta = await drive.files.get(
     { fileId: driveFileId, alt: 'media' },
@@ -45,7 +43,6 @@ async function descargarLibroDrive(driveFileId) {
   return Buffer.from(respuesta.data);
 }
 
-// Sube el PDF a Gemini (temporal, dura 48h)
 async function subirLibroGemini(buffer, nombreArchivo) {
   const archivoSubido = await ai.files.upload({
     file: new Blob([buffer], { type: 'application/pdf' }),
@@ -68,9 +65,7 @@ async function obtenerFilasBiblioteca() {
 }
 
 async function agregarLibro(nombre, tema, driveFileId) {
-  // 👇 Agrega esta línea indispensable 👇
-  await doc.loadInfo(); 
-  
+  await doc.loadInfo();
   const hoja = doc.sheetsByTitle['Biblioteca'];
   await hoja.addRow({
     Nombre: nombre,
@@ -79,7 +74,6 @@ async function agregarLibro(nombre, tema, driveFileId) {
     GeminiFileId: '',
     GeminiFileFecha: '',
   });
-}
 }
 
 async function asegurarLibrosEnGemini() {
