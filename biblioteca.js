@@ -68,6 +68,9 @@ async function obtenerFilasBiblioteca() {
 }
 
 async function agregarLibro(nombre, tema, driveFileId) {
+  // 👇 Agrega esta línea indispensable 👇
+  await doc.loadInfo(); 
+  
   const hoja = doc.sheetsByTitle['Biblioteca'];
   await hoja.addRow({
     Nombre: nombre,
@@ -76,6 +79,7 @@ async function agregarLibro(nombre, tema, driveFileId) {
     GeminiFileId: '',
     GeminiFileFecha: '',
   });
+}
 }
 
 async function asegurarLibrosEnGemini() {
