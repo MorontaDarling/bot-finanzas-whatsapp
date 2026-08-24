@@ -7,7 +7,7 @@ const { interpretarMensaje, responderLibre, preguntarBiblioteca } = require('./i
 const { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias, agregarHistorial, obtenerHistorialReciente } = require('./sheets');
 const { subirLibroDrive, agregarLibro, obtenerLibros } = require('./biblioteca');
 const { procesarLibroParaBusqueda, buscarTrozosRelevantes } = require('./rag');
-const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { downloadMediaMessage } = require('@whiskeysockets/baileys');
 
 // Guarda el QR más reciente para poder mostrarlo como imagen en el navegador
 let ultimoQR = null;
