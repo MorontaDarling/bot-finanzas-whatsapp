@@ -31,7 +31,7 @@ Mensaje: "${texto}"`;
   for (let intento = 1; intento <= intentos; intento++) {
     try {
       const respuesta = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-3.5-flash',
         contents: prompt,
       });
 
@@ -61,9 +61,14 @@ Mensaje: "${texto}"`;
 
 // Para mensajes que NO son ingreso/gasto: responde libremente, y si hace falta
 // información actual o de investigación, usa búsqueda de Google en tiempo real.
-async function responderLibre(texto, intentos = 3) {
-  const prompt = `Eres el asistente de un bot de finanzas personales por WhatsApp, pero también puedes ayudar con cualquier otro tema cuando no se trate de registrar un ingreso o gasto. ${PERSONALIDAD}
+// "historial" es una lista de mensajes previos {rol, texto} para que tenga contexto.
+async function responderLibre(texto, intentos = 3, historial = []) {
+  const contextoConversacion = historial.length > 0
+    ? `\nEsto es lo que han hablado recientemente (más reciente al final), úsalo como contexto si el mensaje nuevo hace referencia a algo de aquí:\n${historial.map(m => `${m.rol}: ${m.texto}`).join('\n')}\n`
+    : '';
 
+  const prompt = `Eres el asistente de un bot de finanzas personales por WhatsApp, pero también puedes ayudar con cualquier otro tema cuando no se trate de registrar un ingreso o gasto. ${PERSONALIDAD}
+${contextoConversacion}
 Si la pregunta requiere información actual, datos, hechos, o investigación (precios, noticias, definiciones, comparaciones, cualquier cosa que no sepas de memoria con certeza), usa la búsqueda de Google para responder con información real y actualizada. Si es solo charla casual, responde directo con tu personalidad, sin necesidad de buscar nada.
 
 Mensaje del usuario: "${texto}"`;
@@ -71,7 +76,7 @@ Mensaje del usuario: "${texto}"`;
   for (let intento = 1; intento <= intentos; intento++) {
     try {
       const respuesta = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-3.5-flash',
         contents: prompt,
         config: {
           tools: [{ googleSearch: {} }],
@@ -97,7 +102,7 @@ Mensaje del usuario: "${texto}"`;
 }
 
 // Responde una pregunta usando ÚNICAMENTE los PDFs de la biblioteca (no internet, no memoria general)
-async function preguntarBiblioteca(pregunta, archivos) {
+async function preguntarBiblioteca(pregunta, archivos, intentos = 3) {
   if (archivos.length === 0) {
     return 'Todavía no tienes ningún libro en tu biblioteca. Mándame un PDF para agregarlo primero.';
   }
@@ -110,16 +115,28 @@ async function preguntarBiblioteca(pregunta, archivos) {
 
 Pregunta: "${pregunta}"`;
 
-  try {
-    const respuesta = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: [...partesArchivo, { text: instruccion }],
-    });
+  for (let intento = 1; intento <= intentos; intento++) {
+    try {
+      const respuesta = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: [...partesArchivo, { text: instruccion }],
+      });
 
-    return respuesta.text.trim();
-  } catch (error) {
-    console.error('Error consultando la biblioteca:', error);
-    return 'Tuve un problema leyendo tus libros, intenta de nuevo en un momento.';
+      return respuesta.text.trim();
+
+    } catch (error) {
+      const esErrorTemporal = error?.status === 503 || error?.status === 429;
+
+      if (esErrorTemporal && intento < intentos) {
+        const esperaMs = 2000 * intento;
+        console.log(`⏳ Gemini no disponible (intento ${intento}/${intentos}), reintentando en ${esperaMs / 1000}s...`);
+        await esperar(esperaMs);
+        continue;
+      }
+
+      console.error('Error consultando la biblioteca:', error);
+      return 'Tuve un problema leyendo tus libros (el modelo está saturado por el momento), intenta de nuevo en un momento.';
+    }
   }
 }
 

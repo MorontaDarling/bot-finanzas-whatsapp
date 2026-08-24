@@ -4,7 +4,7 @@ const qrcodeImagen = require('qrcode');
 const pino = require('pino');
 const http = require('http');
 const { interpretarMensaje, responderLibre, preguntarBiblioteca } = require('./ia');
-const { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias } = require('./sheets');
+const { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias, agregarHistorial, obtenerHistorialReciente } = require('./sheets');
 const { subirLibroDrive, agregarLibro, asegurarLibrosEnGemini } = require('./biblioteca');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
@@ -42,6 +42,16 @@ const CHATS_PERMITIDOS = [
   '260558586695900@lid',
 ];
 
+// Historial de conversación: se guarda de forma PERMANENTE en la pestaña
+// "Historial" de tu Google Sheet, así que sobrevive aunque Render reinicie el servicio.
+async function agregarAlHistorial(rol, texto) {
+  try {
+    await agregarHistorial(rol, texto);
+  } catch (error) {
+    console.error('No se pudo guardar en el historial:', error);
+  }
+}
+
 // Envía un mensaje a todos los chats permitidos
 async function notificarATodos(sock, texto) {
   for (const chat of CHATS_PERMITIDOS) {
@@ -50,6 +60,8 @@ async function notificarATodos(sock, texto) {
 }
 
 async function procesarMensaje(sock, remitente, texto) {
+  await agregarAlHistorial('Usuario', texto);
+
   // Trae las categorías actuales de la hoja (nombre y porcentaje)
   const filasCategorias = await obtenerCategorias();
   const nombresCategorias = filasCategorias.map(f => f.get('Categoria'));
@@ -57,7 +69,9 @@ async function procesarMensaje(sock, remitente, texto) {
   const resultado = await interpretarMensaje(texto, nombresCategorias);
 
   if (resultado.tipo === 'chat') {
-    const respuestaLibre = await responderLibre(texto);
+    const historialReciente = await obtenerHistorialReciente(12);
+    const respuestaLibre = await responderLibre(texto, 3, historialReciente);
+    await agregarAlHistorial('Bot', respuestaLibre);
     await sock.sendMessage(remitente, { text: respuestaLibre });
     return;
   }
@@ -185,6 +199,7 @@ async function iniciarBot() {
         const nombreLibro = documento.fileName?.replace('.pdf', '') || `Libro ${Date.now()}`;
         const driveFileId = await subirLibroDrive(streamDescarga, documento.fileName || `${nombreLibro}.pdf`);
         await agregarLibro(nombreLibro, 'Sin tema especificado', driveFileId);
+        await agregarAlHistorial('Usuario', `[Subió el PDF "${nombreLibro}" a la biblioteca]`);
         await sock.sendMessage(remitente, { text: `📚 "${nombreLibro}" agregado a tu biblioteca. Ya puedes preguntarme sobre este tema con "medicina: tu pregunta".` });
       } catch (error) {
         console.error('Error guardando el PDF:', error);
@@ -203,9 +218,11 @@ async function iniciarBot() {
     // Comando especial para consultar solo la biblioteca de PDFs
     if (texto.toLowerCase().startsWith('medicina:')) {
       const pregunta = texto.slice(texto.indexOf(':') + 1).trim();
+      await agregarAlHistorial('Usuario', texto);
       try {
         const archivos = await asegurarLibrosEnGemini();
         const respuesta = await preguntarBiblioteca(pregunta, archivos);
+        await agregarAlHistorial('Bot', respuesta);
         await sock.sendMessage(remitente, { text: respuesta });
       } catch (error) {
         console.error('Error consultando biblioteca:', error);

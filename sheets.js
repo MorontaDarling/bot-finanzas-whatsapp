@@ -57,4 +57,19 @@ async function agregarMovimiento(fecha, tipo, categoria, monto, descripcion) {
   await hoja.addRow({ Fecha: fecha, Tipo: tipo, Categoria: categoria, Monto: monto, Descripcion: descripcion });
 }
 
-module.exports = { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias, doc };
+// Guarda un mensaje (del usuario o del bot) en la hoja "Historial", de forma permanente
+async function agregarHistorial(rol, texto) {
+  await asegurarCargado();
+  const hoja = doc.sheetsByTitle['Historial'];
+  await hoja.addRow({ Fecha: new Date().toISOString(), Rol: rol, Texto: texto });
+}
+
+// Trae los últimos N mensajes del historial, para dárselos de contexto a la IA
+async function obtenerHistorialReciente(limite = 12) {
+  await asegurarCargado();
+  const hoja = doc.sheetsByTitle['Historial'];
+  const filas = await hoja.getRows();
+  return filas.slice(-limite).map(fila => ({ rol: fila.get('Rol'), texto: fila.get('Texto') }));
+}
+
+module.exports = { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias, agregarHistorial, obtenerHistorialReciente, doc };
