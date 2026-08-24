@@ -5,7 +5,8 @@ const pino = require('pino');
 const http = require('http');
 const { interpretarMensaje, responderLibre, preguntarBiblioteca } = require('./ia');
 const { obtenerCategorias, agregarMovimiento, guardarCambiosCategorias, agregarHistorial, obtenerHistorialReciente } = require('./sheets');
-const { subirLibroDrive, agregarLibro, asegurarLibrosEnGemini } = require('./biblioteca');
+const { subirLibroDrive, agregarLibro, obtenerLibros } = require('./biblioteca');
+const { procesarLibroParaBusqueda, buscarTrozosRelevantes } = require('./rag');
 const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 
 // Guarda el QR más reciente para poder mostrarlo como imagen en el navegador
@@ -192,18 +193,26 @@ async function iniciarBot() {
     // Si llega un PDF, lo agrega a la biblioteca en vez de procesarlo como texto
     if (documento && documento.mimetype === 'application/pdf') {
       console.log('📄 PDF recibido:', documento.fileName);
+      const nombreLibro = documento.fileName?.replace('.pdf', '') || `Libro ${Date.now()}`;
       try {
-        // Transmite el archivo directo desde WhatsApp hacia Drive por partes,
-        // sin cargar el PDF completo en memoria (importante para libros grandes)
-        const streamDescarga = await downloadContentFromMessage(documento, 'document');
-        const nombreLibro = documento.fileName?.replace('.pdf', '') || `Libro ${Date.now()}`;
-        const driveFileId = await subirLibroDrive(streamDescarga, documento.fileName || `${nombreLibro}.pdf`);
-        await agregarLibro(nombreLibro, 'Sin tema especificado', driveFileId);
+        await sock.sendMessage(remitente, { text: `📖 Procesando "${nombreLibro}"... si es un libro grande esto puede tardar varios minutos, te aviso cuando esté listo.` });
+
+        // Descarga como buffer (lo necesitamos completo para extraer el texto del PDF)
+        const buffer = await downloadMediaMessage(mensaje, 'buffer', {});
+
+        // Sube el PDF original a Drive (para tenerlo guardado) y en paralelo
+        // procesa el texto: lo trocea y genera los embeddings para búsqueda
+        const [driveFileId, embeddingsFileId] = await Promise.all([
+          subirLibroDrive(buffer, documento.fileName || `${nombreLibro}.pdf`),
+          procesarLibroParaBusqueda(buffer, nombreLibro),
+        ]);
+
+        await agregarLibro(nombreLibro, driveFileId, embeddingsFileId);
         await agregarAlHistorial('Usuario', `[Subió el PDF "${nombreLibro}" a la biblioteca]`);
-        await sock.sendMessage(remitente, { text: `📚 "${nombreLibro}" agregado a tu biblioteca. Ya puedes preguntarme sobre este tema con "medicina: tu pregunta".` });
+        await sock.sendMessage(remitente, { text: `📚 "${nombreLibro}" ya está listo en tu biblioteca. Pregúntame sobre este tema con "medicina: tu pregunta".` });
       } catch (error) {
         console.error('Error guardando el PDF:', error);
-        await sock.sendMessage(remitente, { text: 'No pude guardar ese PDF, intenta de nuevo.' });
+        await sock.sendMessage(remitente, { text: `No pude terminar de procesar "${nombreLibro}", intenta de nuevo.` });
       }
       return;
     }
@@ -220,8 +229,9 @@ async function iniciarBot() {
       const pregunta = texto.slice(texto.indexOf(':') + 1).trim();
       await agregarAlHistorial('Usuario', texto);
       try {
-        const archivos = await asegurarLibrosEnGemini();
-        const respuesta = await preguntarBiblioteca(pregunta, archivos);
+        const libros = await obtenerLibros();
+        const trozosRelevantes = await buscarTrozosRelevantes(pregunta, libros);
+        const respuesta = await preguntarBiblioteca(pregunta, trozosRelevantes);
         await agregarAlHistorial('Bot', respuesta);
         await sock.sendMessage(remitente, { text: respuesta });
       } catch (error) {

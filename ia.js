@@ -31,7 +31,7 @@ Mensaje: "${texto}"`;
   for (let intento = 1; intento <= intentos; intento++) {
     try {
       const respuesta = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: prompt,
       });
 
@@ -76,7 +76,7 @@ Mensaje del usuario: "${texto}"`;
   for (let intento = 1; intento <= intentos; intento++) {
     try {
       const respuesta = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: prompt,
         config: {
           tools: [{ googleSearch: {} }],
@@ -101,25 +101,28 @@ Mensaje del usuario: "${texto}"`;
   }
 }
 
-// Responde una pregunta usando ÚNICAMENTE los PDFs de la biblioteca (no internet, no memoria general)
-async function preguntarBiblioteca(pregunta, archivos, intentos = 3) {
-  if (archivos.length === 0) {
+// Responde una pregunta usando ÚNICAMENTE los trozos de texto más relevantes
+// encontrados en la biblioteca (ya no manda los PDFs completos, evita el límite de contexto)
+async function preguntarBiblioteca(pregunta, trozosRelevantes, intentos = 3) {
+  if (trozosRelevantes.length === 0) {
     return 'Todavía no tienes ningún libro en tu biblioteca. Mándame un PDF para agregarlo primero.';
   }
 
-  const partesArchivo = archivos.map(archivo => ({
-    fileData: { fileUri: archivo.uri, mimeType: archivo.mimeType },
-  }));
+  const librosUsados = [...new Set(trozosRelevantes.map(t => t.nombreLibro))];
+  const contexto = trozosRelevantes.map((t, i) => `[Fragmento ${i + 1} — de "${t.nombreLibro}"]\n${t.texto}`).join('\n\n');
 
-  const instruccion = `Eres un asistente académico. Responde la siguiente pregunta ÚNICAMENTE con información contenida en los documentos adjuntos (que son: ${archivos.map(a => a.nombre).join(', ')}). No uses conocimiento general ni información de internet. Si la respuesta no está en estos documentos, dilo claramente en vez de inventar o suponer. Al final, menciona de qué documento sacaste la información.
+  const instruccion = `Eres un asistente académico. Responde la siguiente pregunta ÚNICAMENTE con base en los fragmentos de texto de abajo (extraídos de: ${librosUsados.join(', ')}). No uses conocimiento general ni información de internet. Si la respuesta no está en estos fragmentos, dilo claramente en vez de inventar o suponer. Al final, menciona de qué libro sacaste la información.
+
+Fragmentos disponibles:
+${contexto}
 
 Pregunta: "${pregunta}"`;
 
   for (let intento = 1; intento <= intentos; intento++) {
     try {
       const respuesta = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: [...partesArchivo, { text: instruccion }],
+        model: 'gemini-3.5-flash-lite',
+        contents: instruccion,
       });
 
       return respuesta.text.trim();
@@ -135,7 +138,7 @@ Pregunta: "${pregunta}"`;
       }
 
       console.error('Error consultando la biblioteca:', error);
-      return 'Tuve un problema leyendo tus libros (el modelo está saturado por el momento), intenta de nuevo en un momento.';
+      return 'Tuve un problema leyendo tus libros, intenta de nuevo en un momento.';
     }
   }
 }
